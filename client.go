@@ -285,7 +285,9 @@ func parseEntries(msg *dns.Msg, params *lookupParams, now time.Time) map[string]
 					params.Service,
 					params.Domain)
 			}
-			entries[rr.Hdr.Name].Text = rr.Txt
+			// A service may be described by several TXT records (e.g. one per
+			// libp2p multiaddr), so merge them instead of keeping only the last.
+			entries[rr.Hdr.Name].Text = appendUnique(entries[rr.Hdr.Name].Text, rr.Txt...)
 			entries[rr.Hdr.Name].Expiry = now.Add(time.Duration(rr.Hdr.Ttl) * time.Second)
 		}
 	}
@@ -307,6 +309,23 @@ func parseEntries(msg *dns.Msg, params *lookupParams, now time.Time) map[string]
 		}
 	}
 	return entries
+}
+
+// appendUnique appends the strings of add to s that are not already in s.
+func appendUnique(s []string, add ...string) []string {
+	for _, a := range add {
+		found := false
+		for _, v := range s {
+			if v == a {
+				found = true
+				break
+			}
+		}
+		if !found {
+			s = append(s, a)
+		}
+	}
+	return s
 }
 
 // Shutdown client will close currently open connections and channel implicitly.
