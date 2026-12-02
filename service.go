@@ -71,9 +71,10 @@ type lookupParams struct {
 	ServiceRecord
 	Entries chan<- *ServiceEntry // Entries Channel
 
-	isBrowsing  bool
-	stopProbing chan struct{}
-	once        sync.Once
+	isBrowsing    bool
+	acceptTXTOnly bool
+	stopProbing   chan struct{}
+	once          sync.Once
 }
 
 // newLookupParams constructs a lookupParams.
@@ -97,6 +98,22 @@ func (l *lookupParams) done() {
 
 func (l *lookupParams) disableProbing() {
 	l.once.Do(func() { close(l.stopProbing) })
+}
+
+// isComplete reports whether e carries enough information to be submitted
+// to the subscriber.
+func (l *lookupParams) isComplete(e *ServiceEntry) bool {
+	// If this is an DNS-SD query do not throw PTR away.
+	// It is expected to have only PTR for enumeration
+	if l.ServiceTypeName() == l.ServiceName() {
+		return true
+	}
+	if l.acceptTXTOnly && len(e.Text) > 0 {
+		return true
+	}
+	// Require at least one resolved IP address for ServiceEntry
+	// TODO: wait some more time as chances are high both will arrive.
+	return len(e.AddrIPv4) > 0 || len(e.AddrIPv6) > 0
 }
 
 // ServiceEntry represents a browse/lookup result for client API.

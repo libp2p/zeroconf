@@ -38,8 +38,9 @@ type client struct {
 }
 
 type clientOpts struct {
-	listenOn IPType
-	ifaces   []net.Interface
+	listenOn      IPType
+	ifaces        []net.Interface
+	acceptTXTOnly bool
 }
 
 // ClientOption fills the option struct to configure intefaces, etc.
@@ -63,15 +64,27 @@ func SelectIfaces(ifaces []net.Interface) ClientOption {
 	}
 }
 
+// AcceptTXTOnly makes the client emit service entries that carry TXT data but
+// no resolved IP address. By default such entries are dropped.
+// Some responders, e.g. js-libp2p's mDNS discovery, answer with only a PTR
+// record and TXT records, without SRV, A or AAAA records.
+func AcceptTXTOnly() ClientOption {
+	return func(o *clientOpts) {
+		o.acceptTXTOnly = true
+	}
+}
+
 // Browse for all services of a given type in a given domain.
 // Received entries are sent on the entries channel.
 // It blocks until the context is canceled (or an error occurs).
 func Browse(ctx context.Context, service, domain string, entries chan<- *ServiceEntry, opts ...ClientOption) error {
-	cl, err := newClient(applyOpts(opts...))
+	conf := applyOpts(opts...)
+	cl, err := newClient(conf)
 	if err != nil {
 		return err
 	}
 	params := defaultParams(service)
+	params.acceptTXTOnly = conf.acceptTXTOnly
 	if domain != "" {
 		params.Domain = domain
 	}
@@ -84,11 +97,13 @@ func Browse(ctx context.Context, service, domain string, entries chan<- *Service
 // Received entries are sent on the entries channel.
 // It blocks until the context is canceled (or an error occurs).
 func Lookup(ctx context.Context, instance, service, domain string, entries chan<- *ServiceEntry, opts ...ClientOption) error {
-	cl, err := newClient(applyOpts(opts...))
+	conf := applyOpts(opts...)
+	cl, err := newClient(conf)
 	if err != nil {
 		return err
 	}
 	params := defaultParams(service)
+	params.acceptTXTOnly = conf.acceptTXTOnly
 	params.Instance = instance
 	if domain != "" {
 		params.Domain = domain
@@ -213,14 +228,8 @@ func (c *client) mainloop(ctx context.Context, params *lookupParams) {
 					continue
 				}
 
-				// If this is an DNS-SD query do not throw PTR away.
-				// It is expected to have only PTR for enumeration
-				if params.ServiceRecord.ServiceTypeName() != params.ServiceRecord.ServiceName() {
-					// Require at least one resolved IP address for ServiceEntry
-					// TODO: wait some more time as chances are high both will arrive.
-					if len(e.AddrIPv4) == 0 && len(e.AddrIPv6) == 0 {
-						continue
-					}
+				if !params.isComplete(e) {
+					continue
 				}
 				// Submit entry to subscriber and cache it.
 				// This is also a point to possibly stop probing actively for a
