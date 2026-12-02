@@ -199,74 +199,7 @@ func (c *client) mainloop(ctx context.Context, params *lookupParams) {
 			continue
 		case msg := <-msgCh:
 			now = time.Now()
-			entries = make(map[string]*ServiceEntry)
-			sections := append(msg.Answer, msg.Ns...)
-			sections = append(sections, msg.Extra...)
-
-			for _, answer := range sections {
-				switch rr := answer.(type) {
-				case *dns.PTR:
-					if params.ServiceName() != rr.Hdr.Name {
-						continue
-					}
-					if params.ServiceInstanceName() != "" && params.ServiceInstanceName() != rr.Ptr {
-						continue
-					}
-					if _, ok := entries[rr.Ptr]; !ok {
-						entries[rr.Ptr] = newServiceEntry(
-							trimDot(strings.Replace(rr.Ptr, rr.Hdr.Name, "", -1)),
-							params.Service,
-							params.Domain)
-					}
-					entries[rr.Ptr].Expiry = now.Add(time.Duration(rr.Hdr.Ttl) * time.Second)
-				case *dns.SRV:
-					if params.ServiceInstanceName() != "" && params.ServiceInstanceName() != rr.Hdr.Name {
-						continue
-					} else if !strings.HasSuffix(rr.Hdr.Name, params.ServiceName()) {
-						continue
-					}
-					if _, ok := entries[rr.Hdr.Name]; !ok {
-						entries[rr.Hdr.Name] = newServiceEntry(
-							trimDot(strings.Replace(rr.Hdr.Name, params.ServiceName(), "", 1)),
-							params.Service,
-							params.Domain)
-					}
-					entries[rr.Hdr.Name].HostName = rr.Target
-					entries[rr.Hdr.Name].Port = int(rr.Port)
-					entries[rr.Hdr.Name].Expiry = now.Add(time.Duration(rr.Hdr.Ttl) * time.Second)
-				case *dns.TXT:
-					if params.ServiceInstanceName() != "" && params.ServiceInstanceName() != rr.Hdr.Name {
-						continue
-					} else if !strings.HasSuffix(rr.Hdr.Name, params.ServiceName()) {
-						continue
-					}
-					if _, ok := entries[rr.Hdr.Name]; !ok {
-						entries[rr.Hdr.Name] = newServiceEntry(
-							trimDot(strings.Replace(rr.Hdr.Name, params.ServiceName(), "", 1)),
-							params.Service,
-							params.Domain)
-					}
-					entries[rr.Hdr.Name].Text = rr.Txt
-					entries[rr.Hdr.Name].Expiry = now.Add(time.Duration(rr.Hdr.Ttl) * time.Second)
-				}
-			}
-			// Associate IPs in a second round as other fields should be filled by now.
-			for _, answer := range sections {
-				switch rr := answer.(type) {
-				case *dns.A:
-					for k, e := range entries {
-						if e.HostName == rr.Hdr.Name {
-							entries[k].AddrIPv4 = append(entries[k].AddrIPv4, rr.A)
-						}
-					}
-				case *dns.AAAA:
-					for k, e := range entries {
-						if e.HostName == rr.Hdr.Name {
-							entries[k].AddrIPv6 = append(entries[k].AddrIPv6, rr.AAAA)
-						}
-					}
-				}
-			}
+			entries = parseEntries(msg, params, now)
 		}
 
 		if len(entries) > 0 {
@@ -300,6 +233,80 @@ func (c *client) mainloop(ctx context.Context, params *lookupParams) {
 			}
 		}
 	}
+}
+
+// parseEntries collects the service entries described by the records of msg
+// that match params.
+func parseEntries(msg *dns.Msg, params *lookupParams, now time.Time) map[string]*ServiceEntry {
+	entries := make(map[string]*ServiceEntry)
+	sections := append(msg.Answer, msg.Ns...)
+	sections = append(sections, msg.Extra...)
+
+	for _, answer := range sections {
+		switch rr := answer.(type) {
+		case *dns.PTR:
+			if params.ServiceName() != rr.Hdr.Name {
+				continue
+			}
+			if params.ServiceInstanceName() != "" && params.ServiceInstanceName() != rr.Ptr {
+				continue
+			}
+			if _, ok := entries[rr.Ptr]; !ok {
+				entries[rr.Ptr] = newServiceEntry(
+					trimDot(strings.Replace(rr.Ptr, rr.Hdr.Name, "", -1)),
+					params.Service,
+					params.Domain)
+			}
+			entries[rr.Ptr].Expiry = now.Add(time.Duration(rr.Hdr.Ttl) * time.Second)
+		case *dns.SRV:
+			if params.ServiceInstanceName() != "" && params.ServiceInstanceName() != rr.Hdr.Name {
+				continue
+			} else if !strings.HasSuffix(rr.Hdr.Name, params.ServiceName()) {
+				continue
+			}
+			if _, ok := entries[rr.Hdr.Name]; !ok {
+				entries[rr.Hdr.Name] = newServiceEntry(
+					trimDot(strings.Replace(rr.Hdr.Name, params.ServiceName(), "", 1)),
+					params.Service,
+					params.Domain)
+			}
+			entries[rr.Hdr.Name].HostName = rr.Target
+			entries[rr.Hdr.Name].Port = int(rr.Port)
+			entries[rr.Hdr.Name].Expiry = now.Add(time.Duration(rr.Hdr.Ttl) * time.Second)
+		case *dns.TXT:
+			if params.ServiceInstanceName() != "" && params.ServiceInstanceName() != rr.Hdr.Name {
+				continue
+			} else if !strings.HasSuffix(rr.Hdr.Name, params.ServiceName()) {
+				continue
+			}
+			if _, ok := entries[rr.Hdr.Name]; !ok {
+				entries[rr.Hdr.Name] = newServiceEntry(
+					trimDot(strings.Replace(rr.Hdr.Name, params.ServiceName(), "", 1)),
+					params.Service,
+					params.Domain)
+			}
+			entries[rr.Hdr.Name].Text = rr.Txt
+			entries[rr.Hdr.Name].Expiry = now.Add(time.Duration(rr.Hdr.Ttl) * time.Second)
+		}
+	}
+	// Associate IPs in a second round as other fields should be filled by now.
+	for _, answer := range sections {
+		switch rr := answer.(type) {
+		case *dns.A:
+			for k, e := range entries {
+				if e.HostName == rr.Hdr.Name {
+					entries[k].AddrIPv4 = append(entries[k].AddrIPv4, rr.A)
+				}
+			}
+		case *dns.AAAA:
+			for k, e := range entries {
+				if e.HostName == rr.Hdr.Name {
+					entries[k].AddrIPv6 = append(entries[k].AddrIPv6, rr.AAAA)
+				}
+			}
+		}
+	}
+	return entries
 }
 
 // Shutdown client will close currently open connections and channel implicitly.
